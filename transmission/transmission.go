@@ -308,9 +308,11 @@ func (b *batchAgg) reenqueueEvents(events []*Event) {
 	if b.overflowBatches == nil {
 		b.overflowBatches = make(map[string][]*Event)
 	}
-	for _, e := range events {
+	for i, e := range events {
 		key := fmt.Sprintf("%s_%s_%s", e.APIHost, e.APIKey, e.Dataset)
 		b.overflowBatches[key] = append(b.overflowBatches[key], e)
+		// Only the overflow batch should report a response for this event.
+		events[i] = nil
 	}
 }
 
