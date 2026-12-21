@@ -732,6 +732,54 @@ func (t *testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
+func TestOverflowEventsDoNotInheritBatchFailure(t *testing.T) {
+	var doMsgpack bool
+	withJSONAndMsgpack(t, &doMsgpack, func(t *testing.T) {
+		frt := &FakeRoundTripper{respErr: errors.New("first batch failed")}
+		b := &batchAgg{
+			httpClient:            &http.Client{Transport: frt},
+			responses:             make(chan Response, 12),
+			metrics:               &nullMetrics{},
+			enableMsgpackEncoding: doMsgpack,
+		}
+
+		// Five events fit under 5 MB in either encoding. The sixth goes in
+		// a separate request and must not receive the first request's error.
+		data := map[string]interface{}{"message": strings.Repeat("a", 900000)}
+		events := make([]*Event, 6)
+		for i := range events {
+			events[i] = &Event{
+				APIHost:  "http://fakeHost:8080",
+				APIKey:   "written",
+				Dataset:  "ds1",
+				Data:     data,
+				Metadata: i,
+			}
+		}
+
+		b.fireBatch(events)
+		frt.respErr = nil
+		frt.resp = &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`[{"status":202}]`)),
+		}
+		b.Fire(&testNotifier{})
+
+		if !assert.Len(t, b.responses, 6) {
+			return
+		}
+		for i := 0; i < 5; i++ {
+			resp := <-b.responses
+			assert.Equal(t, i, resp.Metadata)
+			assert.Error(t, resp.Err)
+		}
+		last := <-b.responses
+		assert.Equal(t, 5, last.Metadata)
+		assert.NoError(t, last.Err)
+		assert.Equal(t, http.StatusAccepted, last.StatusCode)
+	})
+}
+
 // Verify that events over the batch size limit are requeued and sent
 func TestFireBatchLargeEventsSent(t *testing.T) {
 	var doMsgpack bool
